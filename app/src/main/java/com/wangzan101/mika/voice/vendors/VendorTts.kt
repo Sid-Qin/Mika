@@ -8,6 +8,7 @@ import com.wangzan101.mika.core.model.TtsModel
 import com.wangzan101.mika.core.model.TtsRequest
 import com.wangzan101.mika.core.model.TtsResponse
 import com.wangzan101.mika.core.model.Pcm16
+import com.wangzan101.mika.voice.model.VoiceModelError
 import com.wangzan101.mika.voice.vendors.VendorHttp.long
 import com.wangzan101.mika.voice.vendors.VendorHttp.path
 import com.wangzan101.mika.voice.vendors.VendorHttp.string
@@ -242,18 +243,41 @@ internal object VendorTts {
 
     // ---- ElevenLabs ----
 
+    /** A blank voice speaks with the account's first one, looked up once per synthesizer. */
     fun elevenLabs(
-        model: String, apiKey: String, providerHeaders: Map<String, String> = emptyMap(),
-    ) = PieceSynthesizer { text, voice, speed ->
+        model: String, apiKey: String, providerHeaders: Map<String, String> = emptyMap(), base: String = "https://api.elevenlabs.io",
+    ): PieceSynthesizer {
+        var accountVoice = ""
+        return PieceSynthesizer { text, voice, speed ->
+            if (voice.isBlank() && accountVoice.isEmpty()) accountVoice = elevenLabsAccountVoice(base, apiKey, providerHeaders)
+            elevenLabsPiece(base, model, apiKey, providerHeaders, text, voice.ifBlank { accountVoice }, speed)
+        }
+    }
+
+    private suspend fun elevenLabsAccountVoice(base: String, apiKey: String, providerHeaders: Map<String, String>): String {
+        val request = Request.Builder().url("$base/v2/voices?page_size=100").header("xi-api-key", apiKey).build()
+            .withHeaders(providerHeaders, apiKey, authHeader = null)
+        val listed = try {
+            VendorModelLists.elevenLabsVoices(VendorHttp.jsonObject(request))
+        } catch (e: ModelError.Auth) {
+            // 只开了合成权限的 Key 列不了音色,这里的 401 不等于 Key 不对
+            throw VoiceModelError.IncompleteConfig("No voice is chosen and this ElevenLabs key cannot list voices (voices_read). Enter a voice ID, or check the key")
+        }
+        return listed.firstOrNull()?.first ?: throw VoiceModelError.IncompleteConfig("This ElevenLabs account has no voices. Enter a voice ID")
+    }
+
+    private suspend fun elevenLabsPiece(
+        base: String, model: String, apiKey: String, providerHeaders: Map<String, String>, text: String, voice: String, speed: Float,
+    ): PcmAudio {
         val body = buildJsonObject {
             put("text", text)
             put("model_id", model)
             putJsonObject("voice_settings") { put("speed", speed.coerceIn(0.7f, 1.2f)) }
         }.toString()
-        val request = Request.Builder().url("https://api.elevenlabs.io/v1/text-to-speech/$voice?output_format=pcm_24000")
+        val request = Request.Builder().url("$base/v1/text-to-speech/$voice?output_format=pcm_24000")
             .header("xi-api-key", apiKey).post(body.toRequestBody(JSON)).build()
             .withHeaders(providerHeaders, apiKey, authHeader = null)
-        PcmAudio(VendorHttp.bytes(request), 24_000)
+        return PcmAudio(VendorHttp.bytes(request), 24_000)
     }
 
     // ---- Deepgram ----
